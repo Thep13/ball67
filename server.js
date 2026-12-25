@@ -5,82 +5,11 @@ const cors = require('cors');
 
 const app = express();
 app.use(cors());
+app.use(express.json({ limit: '5mb' }));
+app.use(express.urlencoded({ extended: true, limit: '5mb' }));
 
 const BASE_URL = 'https://ball67.com';
-const WORKER_PROXY = 'https://ball67-proxy.pornthep1313.workers.dev/?url='; // ← แก้ถ้าใช้ Worker
 const UA = 'Mozilla/5.0 (Linux; Android 13; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
-
-// ---------------- Memory Cache ----------------
-const cache = new Map();
-const CACHE_TTL = 5 * 60 * 1000;
-
-function getCache(key) {
-  const item = cache.get(key);
-  if (!item) return null;
-  if (Date.now() > item.expires) { cache.delete(key); return null; }
-  return item.data;
-}
-function setCache(key, data, ttl = CACHE_TTL) {
-  cache.set(key, { data, expires: Date.now() + ttl });
-}
-setInterval(() => {
-  const now = Date.now();
-  for (const [k, v] of cache.entries()) {
-    if (now > v.expires) cache.delete(k);
-  }
-}, 10 * 60 * 1000);
-
-app.use('/api/catalog', (req, res, next) => {
-  res.setHeader('Cache-Control', 'public, max-age=300');
-  next();
-});
-
-// ---------------- HTTP ----------------
-async function fetchHtml(url) {
-  const headers = {
-    'User-Agent': UA,
-    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
-    'Accept-Language': 'th-TH,th;q=0.9,en;q=0.8',
-    'Referer': BASE_URL + '/'
-  };
-
-  const good = (h) => typeof h === 'string' && (h.includes('/channels/') || h.includes('channels-logo'));
-
-  // 1) Worker Proxy (ถ้ามี)
-  if (WORKER_PROXY) {
-    try {
-      const res = await axios.get(WORKER_PROXY + encodeURIComponent(url), { timeout: 25000 });
-      if (good(res.data)) return res.data;
-    } catch (_) {}
-  }
-
-  // 2) axios ตรง
-  try {
-    const res = await axios.get(url, { headers, timeout: 15000, validateStatus: () => true });
-    if (good(res.data)) return res.data;
-  } catch (_) {}
-
-  // 3) Proxy ฟรี
-  const proxies = [
-    'https://api.allorigins.win/raw?url=',
-    'https://corsproxy.io/?',
-    'https://api.codetabs.com/v1/proxy?quest='
-  ];
-  for (const p of proxies) {
-    try {
-      const res = await axios.get(p + encodeURIComponent(url), { headers: { 'User-Agent': UA }, timeout: 20000 });
-      if (good(res.data)) return res.data;
-    } catch (_) {}
-  }
-
-  // 4) คืนค่าล่าสุด
-  try {
-    const res = await axios.get(url, { headers, timeout: 15000, validateStatus: () => true });
-    return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-  } catch (e) {
-    throw new Error('fetchHtml failed: ' + e.message);
-  }
-}
 
 // ---------------- Extractors ----------------
 function cleanText(t) {
@@ -88,12 +17,14 @@ function cleanText(t) {
 }
 
 function findM3u8(text) {
+  if (!text) return '';
   const s = cleanText(text);
   const pats = [
     /(https?:\/\/[a-z0-9.-]*cdncloudbot\.com\/[^\s"'<>]+\.m3u8(?:\?[^\s"'<>]*)?)/i,
     /(https?:\/\/[^\s"'<>]+\.m3u8(?:\?[^\s"'<>]*)?)/i,
     /"file"\s*:\s*"(https?:[^"]+)"/i,
-    /"source"\s*:\s*"(https?:[^"]+)"/i
+    /"source"\s*:\s*"(https?:[^"]+)"/i,
+    /(https?:\/\/[^\s"'<>]+\.mp4(?:\?[^\s"'<>]*)?)/i
   ];
   for (const p of pats) {
     const m = s.match(p);
@@ -109,379 +40,126 @@ app.get('/', (req, res) => {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>Ball67 TV</title>
+<title>Ball67 → Wiseplay</title>
 <style>
   *{box-sizing:border-box}
   html,body{margin:0;padding:0}
-  body{background:#0a0d11;color:#eee;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:14px;outline:none;overflow-x:hidden}
-  h1{font-size:22px;margin:6px 0 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-  .top-btn{background:#f97316;color:#fff;border:2px solid transparent;padding:8px 16px;border-radius:8px;font-weight:700;cursor:pointer;font-size:14px}
-  .top-btn:focus{outline:none;border-color:#fff;box-shadow:0 0 0 4px rgba(249,115,22,.6);transform:scale(1.06)}
-  .search{display:flex;gap:8px;margin-bottom:12px}
-  .search input{flex:1;padding:10px;border-radius:8px;border:2px solid #333;background:#1a1a1f;color:#fff;font-size:14px}
-  .search input:focus{outline:none;border-color:#f97316}
-  .search button{padding:10px 14px;border-radius:8px;border:2px solid transparent;background:#f97316;color:#fff;font-weight:600;cursor:pointer}
-  #catTabs{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
-  .cat-tab{background:#2a2a33;color:#eee;border:2px solid transparent;padding:8px 14px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer}
-  .cat-tab:focus{outline:none;border-color:#fff;background:#3b3b46;transform:scale(1.05)}
-  .cat-tab.active{background:#f97316;color:#fff}
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
-  .card{background:#161b22;border-radius:10px;cursor:pointer;border:3px solid transparent;padding:10px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px}
-  .card:focus{outline:none;border-color:#f97316;transform:scale(1.04);box-shadow:0 0 0 4px rgba(249,115,22,.4);z-index:1}
-  .card .logo{width:64px;height:64px;display:flex;align-items:center;justify-content:center;overflow:hidden}
-  .card img{width:100%;height:100%;object-fit:contain;display:block}
-  .card .n{font-size:12px;font-weight:600;line-height:1.3;text-transform:uppercase;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
-  #player{position:fixed;inset:0;background:#000;display:none;flex-direction:column;z-index:999}
-  #videoWrap{flex:1;background:#000;position:relative;display:flex;align-items:center;justify-content:center}
-  #video{width:100%;height:100%;background:#000;outline:none;object-fit:contain}
-  #floatingBar{position:absolute;top:14px;left:14px;right:14px;display:flex;justify-content:space-between;align-items:center;gap:10px;z-index:30;pointer-events:none;flex-wrap:wrap}
-  body.is-fullscreen #floatingBar, body.is-fullscreen #tvControls, body.is-fullscreen #status { display:none !important; }
-  #floatingBar button{pointer-events:auto;background:rgba(0,0,0,.75);color:#fff;border:2px solid transparent;padding:10px 16px;border-radius:10px;font-size:14px;font-weight:700;cursor:pointer}
-  #floatingBar button:focus{outline:none;border-color:#fff;background:#f97316}
-  #btnBackCh{background:rgba(52,152,219,.85) !important}
-  #btnHomePlay{background:rgba(249,115,22,.9) !important}
-  #btnWiseplay{background:rgba(16,185,129,.9) !important}
-  #btnCopy{background:rgba(139,92,246,.9) !important}
-  .pTitle{color:#fff;font-size:14px;font-weight:600;background:rgba(0,0,0,.65);padding:8px 14px;border-radius:10px;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none}
-  #status{position:absolute;top:70px;left:14px;background:rgba(0,0,0,.85);padding:10px 14px;border-radius:8px;font-size:13px;display:none;max-width:85%;z-index:20}
-  #tvControls{display:none;position:absolute;bottom:14px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.85);padding:8px 14px;border-radius:10px;gap:8px;z-index:25;align-items:center}
-  #tvControls button{background:#2a2a33;color:#fff;border:2px solid transparent;padding:8px 14px;border-radius:8px;font-size:15px;cursor:pointer}
-  #tvControls button:focus{outline:none;border-color:#fff;background:#f97316;transform:scale(1.1)}
+  body{background:#0a0d11;color:#eee;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;padding:14px;line-height:1.5}
+  h1{font-size:20px;margin:6px 0 14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .card{background:#161b22;border-radius:10px;padding:14px;margin-bottom:14px}
+  .card h2{font-size:15px;margin:0 0 10px;color:#f97316}
+  .card p{font-size:12px;color:#aaa;margin:0 0 8px}
+  input,textarea{width:100%;padding:10px;border-radius:8px;border:2px solid #333;background:#1a1a1f;color:#fff;font-size:14px;font-family:inherit}
+  input:focus,textarea:focus{outline:none;border-color:#f97316}
+  textarea{min-height:100px;resize:vertical}
+  button{padding:12px 18px;border-radius:8px;border:0;background:#f97316;color:#fff;font-weight:700;cursor:pointer;font-size:14px;margin-top:8px}
+  button:active{transform:scale(.98)}
+  button.wiseplay{background:#10b981}
+  button.copy{background:#8b5cf6}
+  button.ghost{background:#2a2a33}
+  #result{margin-top:12px;padding:12px;border-radius:8px;background:#0f1a14;border:1px solid #10b981;display:none;word-break:break-all}
+  #result a{color:#10b981}
+  #result .url{font-size:12px;color:#86efac;font-family:monospace;margin-top:6px}
+  .btn-row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+  .tip{font-size:11px;color:#777;margin-top:8px}
 </style>
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17"></script>
 </head>
 <body>
-<h1>
-  <button class="top-btn" onclick="goHome()" tabindex="0">🏠 HOME</button>
-  Ball67 TV
-</h1>
-<div class="search">
-  <input id="q" placeholder="ค้นหาช่อง เช่น True Sports, BEIN..." tabindex="0" />
-  <button onclick="doSearch()" tabindex="0">ค้นหา</button>
-</div>
-<div id="catTabs">
-  <button class="cat-tab" data-cat="" tabindex="0">ทุกช่อง</button>
-  <button class="cat-tab" data-cat="ช่องกีฬาไทย" tabindex="0">ช่องกีฬาไทย</button>
-  <button class="cat-tab" data-cat="ช่องกีฬาต่างประเทศ" tabindex="0">ช่องกีฬาต่างประเทศ</button>
-  <button class="cat-tab" data-cat="ช่องดิจิตอลทีวี" tabindex="0">ช่องดิจิตอลทีวี</button>
-</div>
-<div id="grid" class="grid">กำลังโหลด...</div>
+<h1>⚽ Ball67 → Wiseplay</h1>
 
-<div id="player">
-  <div id="videoWrap">
-    <div id="floatingBar">
-      <button id="btnBackCh" tabindex="0">⬅ กลับไปเลือกช่อง</button>
-      <div class="pTitle" id="pTitle">กำลังเล่น</div>
-      <button id="btnWiseplay" tabindex="0">📺 เปิด Wiseplay</button>
-      <button id="btnCopy" tabindex="0">📋 Copy m3u8</button>
-      <button id="btnHomePlay" tabindex="0">🏠 HOME</button>
-    </div>
-    <video id="video" controls playsinline tabindex="0"></video>
-    <div id="status"></div>
-    <div id="tvControls">
-      <button id="btnFS" tabindex="0">⛶ เต็มจอ</button>
-    </div>
+<div class="card">
+  <h2>1. ดึง HTML จาก Ball67 (ทำในเบราว์เซอร์)</h2>
+  <p>เปิดหน้าเว็บ Ball67 ในเบราว์เซอร์ของคุณ → View Source → คัดลอก HTML ทั้งหน้า → วางด้านล่าง</p>
+  <input id="slug" placeholder="เช่น truesports7 (ตั้งชื่อเล่น)" />
+  <textarea id="html" placeholder="วาง HTML ที่คัดลอกจาก ball67.com/channels/..."></textarea>
+  <button onclick="extract()">🔍 ดึง m3u8</button>
+  <div class="tip">💡 บนมือถือ: ใช้ Chrome → เมนู ⋮ → "ดูซอร์สโค้ดของหน้าเว็บ" → เลือกทั้งหมด → คัดลอก</div>
+</div>
+
+<div class="card" id="result">
+  <h2>✅ พบ m3u8</h2>
+  <div class="url" id="m3u8Url"></div>
+  <div class="btn-row">
+    <button class="wiseplay" onclick="openWiseplay()">📺 เปิด Wiseplay</button>
+    <button class="copy" onclick="copyUrl()">📋 Copy m3u8</button>
   </div>
 </div>
 
 <script>
-let currentRef='', hls=null, currentM3u8='';
-let currentSearch='', currentCat='', loading=false;
-let lastFocusedCard = null;
+let foundUrl = '';
 
-const grid=document.getElementById('grid'), player=document.getElementById('player'),
-      video=document.getElementById('video'), statusBox=document.getElementById('status'),
-      pTitle=document.getElementById('pTitle'), qInput=document.getElementById('q'),
-      tvControls=document.getElementById('tvControls'), btnFS=document.getElementById('btnFS'),
-      btnBackCh=document.getElementById('btnBackCh'), btnHomePlay=document.getElementById('btnHomePlay'),
-      btnWiseplay=document.getElementById('btnWiseplay'), btnCopy=document.getElementById('btnCopy');
-
-function showStatus(m){ if(!m){statusBox.style.display='none';return;} statusBox.textContent=m; statusBox.style.display='block'; }
-function isTV(){ return /TV|Android TV|SmartTV|BRAVIA|Web0S/i.test(navigator.userAgent) || window.innerWidth > 1200; }
-
-function loadCatalog(search){
-  if(loading) return;
-  loading=true;
-  if(search !== undefined) currentSearch = search;
-  grid.innerHTML='กำลังโหลด...';
-  const params=new URLSearchParams();
-  if(currentSearch) params.set('search', currentSearch);
-  if(currentCat) params.set('cat', currentCat);
-  fetch('/api/catalog?'+params.toString()).then(r=>r.json()).then(data=>{
-    loading=false;
-    grid.innerHTML='';
-    if(!data.channels||!data.channels.length){
-      grid.innerHTML='<div style="padding:20px;color:#888">ไม่พบรายการ</div>'; return;
-    }
-    data.channels.forEach((c, i)=>{
-      const d=document.createElement('div'); d.className='card'; d.tabIndex=0;
-      const logoHtml = c.logo ? '<img src="'+c.logo+'" loading="lazy" onerror="this.style.display=\\'none\\'">' : '';
-      d.innerHTML='<div class="logo">'+logoHtml+'</div><div class="n">'+c.name+'</div>';
-      d.onclick=()=>openChannel(c.slug, c.name);
-      d.onkeydown=(e)=>{ if(e.key==='Enter'){ e.preventDefault(); openChannel(c.slug, c.name); } };
-      grid.appendChild(d);
-      if(i===0 && !search) setTimeout(()=>d.focus(), 100);
-    });
-  }).catch(e=>{ loading=false; grid.innerHTML='<div style="padding:20px;color:#e74c3c">Error: '+e.message+'</div>'; });
-}
-
-function doSearch(){ loadCatalog(qInput.value.trim()); }
-loadCatalog('');
-
-document.querySelectorAll('.cat-tab').forEach(btn=>{
-  btn.onclick = ()=>{
-    document.querySelectorAll('.cat-tab').forEach(x=>x.classList.remove('active'));
-    btn.classList.add('active');
-    currentCat = btn.dataset.cat;
-    loadCatalog(undefined);
-  };
-});
-document.querySelector('.cat-tab[data-cat=""]').classList.add('active');
-
-function goHome(){
-  try { video.pause(); } catch(_) {}
-  if(hls){ hls.destroy(); hls=null; }
-  video.removeAttribute('src');
-  player.style.display='none'; tvControls.style.display='none';
-  if(document.fullscreenElement) document.exitFullscreen().catch(()=>{});
-  setTimeout(()=>{
-    window.scrollTo({top:0, behavior:'instant'});
-    const firstCard = lastFocusedCard || grid.querySelector('.card');
-    if(firstCard) firstCard.focus();
-  }, 150);
-}
-
-function backToChannels(){
-  try { video.pause(); } catch(_) {}
-  if(hls){ hls.destroy(); hls=null; }
-  try { video.removeAttribute('src'); video.load(); } catch(_) {}
-  if(document.fullscreenElement){ document.exitFullscreen().catch(()=>{}); document.body.classList.remove('is-fullscreen'); }
-  showStatus('เลือกช่องที่ต้องการดูด้านล่าง');
-  video.style.display = 'none';
-  player.style.display='none';
-  const active = grid.querySelector('.card');
-  if(active) active.focus();
-}
-
-async function enterFullscreen(){
-  try {
-    const el = document.documentElement;
-    if(!document.fullscreenElement){
-      if(el.requestFullscreen) await el.requestFullscreen();
-      else if(video.webkitEnterFullscreen) video.webkitEnterFullscreen();
-    }
-    document.body.classList.add('is-fullscreen');
-  } catch(_) {}
-}
-function exitFullscreen(){
-  if(document.fullscreenElement) document.exitFullscreen().catch(()=>{});
-  document.body.classList.remove('is-fullscreen');
-}
-
-async function openChannel(slug, name){
-  currentRef = 'https://ball67.com/channels/'+slug;
-  player.style.display='flex';
-  video.style.display = '';
-  pTitle.textContent = name || slug;
-  showStatus('กำลังดึงลิงก์ช่อง...');
-  currentM3u8 = '';
-  try { video.pause(); } catch(_) {}
-  if(hls){ hls.destroy(); hls=null; }
-  try{
-    const res=await fetch('/api/stream/'+encodeURIComponent(slug)).then(r=>r.json());
-    if(!res.url){ showStatus('ดึงลิงก์ไม่ได้: '+(res.error||'ไม่พบวิดีโอ')); return; }
-    currentM3u8 = res.url;
-    const proxied='/proxy?url='+encodeURIComponent(res.url)+'&ref='+encodeURIComponent(res.referer||currentRef);
-    showStatus('กำลังเล่น...');
-    if(Hls.isSupported() && res.url.includes('.m3u8')){
-      hls=new Hls({ xhrSetup:(xhr)=>{ xhr.withCredentials=false; } });
-      hls.loadSource(proxied); hls.attachMedia(video);
-      hls.on(Hls.Events.MANIFEST_PARSED, async ()=>{
-        showStatus(''); try { await video.play(); } catch(_) {}
-        if(isTV()){ await enterFullscreen(); setTimeout(()=>{ video.focus(); }, 300); }
-      });
-      hls.on(Hls.Events.ERROR,(_,data)=>{ if(data.fatal) showStatus('HLS Error: '+data.type+' / '+data.details); });
-    }else{
-      video.src=proxied;
-      video.onloadedmetadata = async ()=>{
-        try { await video.play(); } catch(_) {}
-        if(isTV()) await enterFullscreen();
-        showStatus('');
-      };
-      video.onerror = ()=> showStatus('เล่นวิดีโอไม่ได้ (MIME/format)');
-    }
-  }catch(e){ showStatus('Error: '+e.message); }
-}
-
-btnBackCh.onclick = ()=> backToChannels();
-btnHomePlay.onclick = ()=> goHome();
-btnFS.onclick = ()=>{ if(document.fullscreenElement) exitFullscreen(); else enterFullscreen(); };
-
-btnCopy.onclick = ()=>{
-  if(!currentM3u8){ alert('ยังไม่มีลิงก์'); return; }
-  navigator.clipboard.writeText(currentM3u8).then(()=>{
-    alert('คัดลอกลิงก์แล้ว! เปิด Wiseplay → เพิ่ม URL');
-  }).catch(()=>{
-    prompt('Copy URL ด้านล่าง:', currentM3u8);
+async function extract() {
+  const html = document.getElementById('html').value;
+  if (!html) { alert('วาง HTML ก่อน'); return; }
+  const res = await fetch('/api/extract', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ html })
   });
-};
+  const data = await res.json();
+  if (data.url) {
+    foundUrl = data.url;
+    document.getElementById('m3u8Url').textContent = data.url;
+    document.getElementById('result').style.display = 'block';
+    document.getElementById('result').scrollIntoView({ behavior: 'smooth' });
+  } else {
+    alert('ไม่พบ m3u8 ใน HTML ที่วาง — ลองตรวจว่าคัดลอกมาครบไหม');
+  }
+}
 
-btnWiseplay.onclick = ()=>{
-  if(!currentM3u8){ alert('ยังไม่มีลิงก์'); return; }
-  const isHttps = currentM3u8.startsWith('https');
-  const hostPath = currentM3u8.replace(/^https?:\/\//, '');
-  const intentUrl = 'intent://' + hostPath +
-    '#Intent;scheme=' + (isHttps ? 'https' : 'http') +
-    ';package=com.wiseplay.tv;end';
-  navigator.clipboard.writeText(currentM3u8).catch(()=>{});
+function copyUrl() {
+  navigator.clipboard.writeText(foundUrl).then(() => alert('คัดลอกแล้ว! เปิด Wiseplay → เพิ่ม URL'));
+}
+
+function openWiseplay() {
+  const isHttps = foundUrl.startsWith('https');
+  const hostPath = foundUrl.replace(/^https?:\/\//, '');
+  const intentUrl = 'intent://' + hostPath + '#Intent;scheme=' + (isHttps ? 'https' : 'http') + ';package=com.wiseplay.tv;end';
+  navigator.clipboard.writeText(foundUrl).catch(() => {});
   window.location.href = intentUrl;
-};
-
-document.addEventListener('fullscreenchange', ()=>{
-  if(document.fullscreenElement) document.body.classList.add('is-fullscreen');
-  else document.body.classList.remove('is-fullscreen');
-});
-
-document.addEventListener('keydown', (e)=>{
-  if(e.key==='Home' || e.keyCode===3){ e.preventDefault(); goHome(); return; }
-  if(e.key==='Escape' || e.key==='GoBack' || e.key==='Backspace' || e.keyCode===4){
-    if(document.fullscreenElement){ e.preventDefault(); exitFullscreen(); return; }
-    if(player.style.display==='flex'){ e.preventDefault(); backToChannels(); return; }
-  }
-  if(document.activeElement===qInput && e.key==='Enter'){ e.preventDefault(); doSearch(); return; }
-  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)){
-    const el = document.activeElement;
-    if(el && el.classList && el.classList.contains('card')) lastFocusedCard = el;
-  }
-});
+  setTimeout(() => {
+    alert('ถ้า Wiseplay ไม่เปิดอัตโนมัติ: URL ถูกคัดลอกแล้ว → เปิด Wiseplay → เพิ่ม URL → วาง');
+  }, 1000);
+}
 </script>
 </body>
 </html>`);
 });
 
-// ---------------- API: Catalog ----------------
-app.get('/api/catalog', async (req, res) => {
+// ---------------- API: Extract ----------------
+app.post('/api/extract', async (req, res) => {
   try {
-    const search = req.query.search || '';
-    const cat = req.query.cat || '';
-
-    const cacheKey = `catalog:${cat}:${search}`;
-    const cached = getCache(cacheKey);
-    if (cached) return res.json(cached);
-
-    const html = await fetchHtml(`${BASE_URL}/channels`);
-    const $ = cheerio.load(html);
-    const channels = [];
-    const seen = new Set();
-
-    $('a[href^="/channels/"]').each((_, el) => {
-      const href = $(el).attr('href') || '';
-      const slug = href.replace(/^\/channels\//, '').replace(/\/$/, '');
-      if (!slug || seen.has(slug)) return;
-      seen.add(slug);
-
-      const imgTag = $(el).find('img').first();
-      let logo = imgTag.attr('src') || '';
-      if (logo.startsWith('/')) logo = BASE_URL + logo;
-      if (logo.startsWith('//')) logo = 'https:' + logo;
-      try { logo = new URL(logo).toString(); } catch(_) {}
-
-      const name = $(el).find('div.uppercase').text().trim() || imgTag.attr('alt') || slug;
-      const groupTitle = $(el).closest('.space-y-3').find('h2').first().text().trim();
-      const channelCat = groupTitle || '';
-
-      channels.push({ slug, name, cat: channelCat, logo });
-    });
-
-    let result = { channels, raw_len: html.length, has_channels: html.includes('/channels/') };
-    if (search) {
-      const q = search.toLowerCase();
-      result.channels = channels.filter(c => c.name.toLowerCase().includes(q) || c.slug.toLowerCase().includes(q));
-    }
-    if (cat) {
-      result.channels = result.channels.filter(c => c.cat === cat);
-    }
-
-    setCache(cacheKey, result);
-    res.json(result);
-  } catch (e) {
-    res.json({ channels: [], error: e.message });
-  }
-});
-
-// ---------------- API: Stream ----------------
-app.get('/api/stream/:slug', async (req, res) => {
-  try {
-    const { slug } = req.params;
-    const cacheKey = `stream:${slug}`;
-    const cached = getCache(cacheKey);
-    if (cached) return res.json(cached);
-
-    const pageUrl = `${BASE_URL}/channels/${slug}`;
-    const html = await fetchHtml(pageUrl);
-    let videoUrl = findM3u8(html);
-
-    const result = {
-      url: videoUrl,
-      referer: pageUrl,
-      error: videoUrl ? undefined : 'ไม่พบลิงก์ m3u8',
-      html_len: html.length,
-      htmlSample: videoUrl ? undefined : html.slice(0, 800)
-    };
-    if (videoUrl) setCache(cacheKey, result, 2 * 60 * 1000);
-    res.json(result);
+    const { html } = req.body;
+    const url = findM3u8(html);
+    res.json({ url, ok: !!url });
   } catch (e) {
     res.json({ url: '', error: e.message });
   }
 });
 
-// ---------------- Proxy ----------------
-app.get('/proxy', async (req, res) => {
+// ---------------- API: Fallback fetch (ถ้าอยากลองดึงเอง) ----------------
+app.get('/api/fetch', async (req, res) => {
   try {
-    const target = req.query.url;
-    const ref = req.query.ref || (BASE_URL + '/');
-    if (!target) return res.status(400).send('missing url');
-    const headers = {
-      'User-Agent': UA, 'Referer': ref, 'Origin': BASE_URL,
-      'Accept': '*/*', 'Accept-Language': 'th-TH,th;q=0.9,en;q=0.8'
-    };
-    const r = await axios.get(target, {
-      responseType: 'stream', headers, timeout: 30000, maxRedirects: 5, validateStatus: () => true
+    const slug = req.query.slug;
+    if (!slug) return res.json({ error: 'missing slug' });
+    const pageUrl = `${BASE_URL}/channels/${slug}`;
+    const r = await axios.get(pageUrl, {
+      headers: {
+        'User-Agent': UA,
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'th-TH,th;q=0.9,en;q=0.8',
+        'Referer': BASE_URL + '/'
+      },
+      timeout: 15000,
+      validateStatus: () => true
     });
-    const ct = r.headers['content-type'] || '';
-    const isM3u8 = target.includes('.m3u8') || ct.includes('mpegurl') || ct.includes('m3u8');
-    if (isM3u8) {
-      const chunks = [];
-      for await (const c of r.data) chunks.push(c);
-      const text = Buffer.concat(chunks).toString('utf8');
-      const base = new URL(target);
-      const rewrite = (line) => {
-        line = line.trim();
-        if (!line) return line;
-        if (line.startsWith('#EXT-X-KEY') || line.startsWith('#EXT-X-MAP')) {
-          return line.replace(/URI="([^"]+)"/g, (_, u) => {
-            const abs = new URL(u, base).toString();
-            return `URI="/proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(ref)}"`;
-          });
-        }
-        if (line.startsWith('#')) return line;
-        const abs = new URL(line, base).toString();
-        return `/proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(ref)}`;
-      };
-      const rewritten = text.split('\n').map(rewrite).join('\n');
-      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cache-Control', 'no-cache');
-      return res.send(rewritten);
-    }
-    res.setHeader('Content-Type', ct || 'video/mp2t');
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Cache-Control', 'public, max-age=3600');
-    r.data.pipe(res);
+    const html = typeof r.data === 'string' ? r.data : JSON.stringify(r.data);
+    const url = findM3u8(html);
+    res.json({ url, html_len: html.length, ok: !!url });
   } catch (e) {
-    res.status(500).send('proxy error: ' + e.message);
+    res.json({ url: '', error: e.message });
   }
 });
 
 const PORT = process.env.PORT || 8080;
-app.listen(PORT, () => console.log(`Ball67 TV running on http://localhost:${PORT}`));
+app.listen(PORT, () => console.log(`Ball67 → Wiseplay running on http://localhost:${PORT}`));
