@@ -63,7 +63,7 @@ async function fetchHtml(url, referer = BASE_URL + '/') {
     'Cookie': cookieJar
   };
 
-  // 1) ลอง axios ตรงๆ ก่อน (เร็ว)
+  // 1) axios ตรง (เร็ว)
   try {
     const res = await axios.get(url, { headers, timeout: 20000, maxRedirects: 5, validateStatus: () => true });
     saveCookies(res.headers && res.headers['set-cookie']);
@@ -73,7 +73,7 @@ async function fetchHtml(url, referer = BASE_URL + '/') {
     }
   } catch (_) {}
 
-  // 2) fallback cloudscraper
+  // 2) cloudscraper (ช้า แต่ bypass Cloudflare)
   try {
     const res = await cloudscraper({
       uri: url, method: 'GET', headers, timeout: 30000, resolveWithFullResponse: true
@@ -83,7 +83,7 @@ async function fetchHtml(url, referer = BASE_URL + '/') {
     if (body && body.includes('/channels/')) return body;
   } catch (_) {}
 
-  // 3) fallback axios อีกครั้ง
+  // 3) axios fallback
   try {
     const res = await axios.get(url, { headers, timeout: 20000, maxRedirects: 5, validateStatus: () => true });
     return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
