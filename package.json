@@ -1,7 +1,7 @@
 {
   "name": "ball67-web",
   "version": "1.0.0",
-  "description": "Ball67 Live TV Web Server",
+  "description": "Ball67 → Wiseplay",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
@@ -12,7 +12,6 @@
   "dependencies": {
     "axios": "^1.7.2",
     "cheerio": "^1.0.0-rc.12",
-    "cloudscraper": "^4.6.0",
     "cors": "^2.8.5",
     "express": "^4.19.2"
   }
