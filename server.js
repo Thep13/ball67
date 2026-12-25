@@ -37,6 +37,7 @@ app.use('/api/catalog', (req, res, next) => {
 
 // ---------------- HTTP ----------------
 let cookieJar = '';
+let lastProxyDebug = [];
 
 function saveCookies(setCookie) {
   if (!setCookie) return;
@@ -54,6 +55,15 @@ function saveCookies(setCookie) {
   cookieJar = Array.from(map.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
 }
 
+const PROXIES = [
+  { name: 'allorigins', url: (u) => 'https://api.allorigins.win/raw?url=' + encodeURIComponent(u) },
+  { name: 'corsproxy.io', url: (u) => 'https://corsproxy.io/?' + encodeURIComponent(u) },
+  { name: 'codetabs', url: (u) => 'https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u) },
+  { name: 'cors.eu.org', url: (u) => 'https://cors.eu.org/' + u },
+  { name: 'cors.lol', url: (u) => 'https://api.cors.lol/?url=' + encodeURIComponent(u) },
+  { name: 'thingproxy', url: (u) => 'https://thingproxy.freeboard.io/fetch/' + u }
+];
+
 async function fetchHtml(url, referer = BASE_URL + '/') {
   const headers = {
     'User-Agent': UA,
@@ -63,29 +73,62 @@ async function fetchHtml(url, referer = BASE_URL + '/') {
     'Cookie': cookieJar
   };
 
+  const debug = [];
+  lastProxyDebug = debug;
+  const good = (h) => typeof h === 'string' && (h.includes('/channels/') || h.includes('channels-logo'));
+
   // 1) axios ตรง (เร็ว)
   try {
-    const res = await axios.get(url, { headers, timeout: 20000, maxRedirects: 5, validateStatus: () => true });
+    const res = await axios.get(url, { headers, timeout: 15000, maxRedirects: 5, validateStatus: () => true });
     saveCookies(res.headers && res.headers['set-cookie']);
     const html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
-    if (html.length > 5000 && (html.includes('/channels/') || html.includes('channels-logo'))) {
+    if (good(html)) {
+      debug.push({ via: 'axios-direct', ok: true, len: html.length });
       return html;
     }
-  } catch (_) {}
+    debug.push({ via: 'axios-direct', ok: false, len: html.length });
+  } catch (e) {
+    debug.push({ via: 'axios-direct', ok: false, error: e.message });
+  }
 
-  // 2) cloudscraper (ช้า แต่ bypass Cloudflare)
+  // 2) cloudscraper
   try {
-    const res = await cloudscraper({
-      uri: url, method: 'GET', headers, timeout: 30000, resolveWithFullResponse: true
-    });
+    const res = await cloudscraper({ uri: url, method: 'GET', headers, timeout: 30000, resolveWithFullResponse: true });
     saveCookies(res.headers && res.headers['set-cookie']);
     const body = res.body || res;
-    if (body && body.includes('/channels/')) return body;
-  } catch (_) {}
+    if (good(body)) {
+      debug.push({ via: 'cloudscraper', ok: true, len: body.length });
+      return body;
+    }
+    debug.push({ via: 'cloudscraper', ok: false, len: String(body).length });
+  } catch (e) {
+    debug.push({ via: 'cloudscraper', ok: false, error: e.message });
+  }
 
-  // 3) axios fallback
+  // 3) Proxy ฟรี
+  for (const p of PROXIES) {
+    try {
+      const proxied = p.url(url);
+      const res = await axios.get(proxied, {
+        headers: { 'User-Agent': UA },
+        timeout: 25000,
+        maxRedirects: 5,
+        validateStatus: () => true
+      });
+      const html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+      if (good(html)) {
+        debug.push({ via: p.name, ok: true, len: html.length });
+        return html;
+      }
+      debug.push({ via: p.name, ok: false, status: res.status, len: html.length });
+    } catch (e) {
+      debug.push({ via: p.name, ok: false, error: e.message });
+    }
+  }
+
+  // 4) คืนค่าล่าสุด
   try {
-    const res = await axios.get(url, { headers, timeout: 20000, maxRedirects: 5, validateStatus: () => true });
+    const res = await axios.get(url, { headers, timeout: 15000, validateStatus: () => true });
     return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
   } catch (e) {
     throw new Error('fetchHtml failed: ' + e.message);
@@ -378,7 +421,7 @@ app.get('/api/catalog', async (req, res) => {
       channels.push({ slug, name, cat: channelCat, logo });
     });
 
-    let result = { channels, raw_len: html.length, has_channels: html.includes('/channels/') };
+    let result = { channels, raw_len: html.length, has_channels: html.includes('/channels/'), proxy_tried: lastProxyDebug };
     if (search) {
       const q = search.toLowerCase();
       result.channels = channels.filter(c => c.name.toLowerCase().includes(q) || c.slug.toLowerCase().includes(q));
@@ -390,7 +433,7 @@ app.get('/api/catalog', async (req, res) => {
     setCache(cacheKey, result);
     res.json(result);
   } catch (e) {
-    res.json({ channels: [], error: e.message });
+    res.json({ channels: [], error: e.message, proxy_tried: lastProxyDebug });
   }
 });
 
@@ -411,6 +454,7 @@ app.get('/api/stream/:slug', async (req, res) => {
       referer: pageUrl,
       error: videoUrl ? undefined : 'ไม่พบลิงก์ m3u8',
       html_len: html.length,
+      proxy_tried: lastProxyDebug,
       htmlSample: videoUrl ? undefined : html.slice(0, 1000)
     };
     if (videoUrl) setCache(cacheKey, result, 2 * 60 * 1000);
