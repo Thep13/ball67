@@ -1,6 +1,7 @@
 const express = require('express');
 const axios = require('axios');
 const cheerio = require('cheerio');
+const cloudscraper = require('cloudscraper');
 const cors = require('cors');
 
 const app = express();
@@ -35,13 +36,54 @@ app.use('/api/catalog', (req, res, next) => {
 });
 
 // ---------------- HTTP ----------------
+let cookieJar = '';
+
+function saveCookies(setCookie) {
+  if (!setCookie) return;
+  const arr = Array.isArray(setCookie) ? setCookie : [setCookie];
+  const map = new Map();
+  cookieJar.split('; ').filter(Boolean).forEach(c => {
+    const i = c.indexOf('=');
+    if (i > 0) map.set(c.slice(0, i), c.slice(i + 1));
+  });
+  arr.forEach(c => {
+    const part = c.split(';')[0];
+    const i = part.indexOf('=');
+    if (i > 0) map.set(part.slice(0, i), part.slice(i + 1));
+  });
+  cookieJar = Array.from(map.entries()).map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
 async function fetchHtml(url, referer = BASE_URL + '/') {
   const headers = {
     'User-Agent': UA,
     'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
     'Accept-Language': 'th-TH,th;q=0.9,en;q=0.8',
-    'Referer': referer
+    'Referer': referer,
+    'Cookie': cookieJar
   };
+
+  // 1) ลอง axios ตรงๆ ก่อน (เร็ว)
+  try {
+    const res = await axios.get(url, { headers, timeout: 20000, maxRedirects: 5, validateStatus: () => true });
+    saveCookies(res.headers && res.headers['set-cookie']);
+    const html = typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
+    if (html.length > 5000 && (html.includes('/channels/') || html.includes('channels-logo'))) {
+      return html;
+    }
+  } catch (_) {}
+
+  // 2) fallback cloudscraper
+  try {
+    const res = await cloudscraper({
+      uri: url, method: 'GET', headers, timeout: 30000, resolveWithFullResponse: true
+    });
+    saveCookies(res.headers && res.headers['set-cookie']);
+    const body = res.body || res;
+    if (body && body.includes('/channels/')) return body;
+  } catch (_) {}
+
+  // 3) fallback axios อีกครั้ง
   try {
     const res = await axios.get(url, { headers, timeout: 20000, maxRedirects: 5, validateStatus: () => true });
     return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
@@ -94,14 +136,12 @@ app.get('/', (req, res) => {
   .cat-tab{background:#2a2a33;color:#eee;border:2px solid transparent;padding:8px 14px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer}
   .cat-tab:focus{outline:none;border-color:#fff;background:#3b3b46;transform:scale(1.05)}
   .cat-tab.active{background:#f97316;color:#fff}
-
   .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px}
   .card{background:#161b22;border-radius:10px;cursor:pointer;border:3px solid transparent;padding:10px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px}
   .card:focus{outline:none;border-color:#f97316;transform:scale(1.04);box-shadow:0 0 0 4px rgba(249,115,22,.4);z-index:1}
   .card .logo{width:64px;height:64px;display:flex;align-items:center;justify-content:center;overflow:hidden}
   .card img{width:100%;height:100%;object-fit:contain;display:block}
   .card .n{font-size:12px;font-weight:600;line-height:1.3;text-transform:uppercase;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
-
   #player{position:fixed;inset:0;background:#000;display:none;flex-direction:column;z-index:999}
   #videoWrap{flex:1;background:#000;position:relative;display:flex;align-items:center;justify-content:center}
   #video{width:100%;height:100%;background:#000;outline:none;object-fit:contain}
@@ -177,7 +217,7 @@ function loadCatalog(search){
     loading=false;
     grid.innerHTML='';
     if(!data.channels||!data.channels.length){
-      grid.innerHTML='<div style="padding:20px;color:#888">ไม่พบรายการ</div>'; return;
+      grid.innerHTML='<div style="padding:20px;color:#888">ไม่พบรายการ (raw_len='+(data.raw_len||0)+', has_ch='+(data.has_channels||false)+')</div>'; return;
     }
     data.channels.forEach((c, i)=>{
       const d=document.createElement('div'); d.className='card'; d.tabIndex=0;
@@ -332,15 +372,13 @@ app.get('/api/catalog', async (req, res) => {
       try { logo = new URL(logo).toString(); } catch(_) {}
 
       const name = $(el).find('div.uppercase').text().trim() || imgTag.attr('alt') || slug;
-
-      // หาหมวดจาก h2 ที่อยู่เหนือ grid
       const groupTitle = $(el).closest('.space-y-3').find('h2').first().text().trim();
       const channelCat = groupTitle || '';
 
       channels.push({ slug, name, cat: channelCat, logo });
     });
 
-    let result = { channels };
+    let result = { channels, raw_len: html.length, has_channels: html.includes('/channels/') };
     if (search) {
       const q = search.toLowerCase();
       result.channels = channels.filter(c => c.name.toLowerCase().includes(q) || c.slug.toLowerCase().includes(q));
@@ -366,13 +404,14 @@ app.get('/api/stream/:slug', async (req, res) => {
 
     const pageUrl = `${BASE_URL}/channels/${slug}`;
     const html = await fetchHtml(pageUrl);
-
     let videoUrl = findM3u8(html);
 
     const result = {
       url: videoUrl,
       referer: pageUrl,
-      error: videoUrl ? undefined : 'ไม่พบลิงก์ m3u8'
+      error: videoUrl ? undefined : 'ไม่พบลิงก์ m3u8',
+      html_len: html.length,
+      htmlSample: videoUrl ? undefined : html.slice(0, 1000)
     };
     if (videoUrl) setCache(cacheKey, result, 2 * 60 * 1000);
     res.json(result);
